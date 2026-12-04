@@ -10,27 +10,32 @@ const port = process.env.PORT || 8000;
 app.use(cors());
 app.use(express.json());
 
-// MongoDB Connection
+// MongoDB Configuration
+if (!process.env.MONGO_URI) {
+  throw new Error("MONGO_URI is missing from environment variables");
+}
+
+if (!process.env.CLIENT_URL) {
+  throw new Error("CLIENT_URL is missing from environment variables");
+}
+
 const client = new MongoClient(process.env.MONGO_URI);
 
+// Connect to MongoDB
 export async function connectToMongoDB() {
   try {
     await client.connect();
-
     console.log("You successfully connected to MongoDB!");
-
     return client;
-  } catch (err) {
-    console.error("MongoDB Connection Error:", err.message);
-    throw err;
+  } catch (error) {
+    console.error("MongoDB Connection Error:", error.message);
+    throw error;
   }
 }
 
-// Connect MongoDB
 const mongoClient = await connectToMongoDB();
 
 const db = mongoClient.db("Shomilora");
-
 const eventsCollection = db.collection("events");
 const usersCollection = db.collection("user");
 
@@ -39,7 +44,17 @@ const JWKS = createRemoteJWKSet(
   new URL("/api/auth/jwks", process.env.CLIENT_URL)
 );
 
-// JWT Middleware
+// Get Today's Date (YYYY-MM-DD)
+function getTodayDateString() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+
+  return `${year}-${month}-${day}`;
+}
+
+// JWT Authentication Middleware
 const verifyToken = async (req, res, next) => {
   const authHeader = req.headers.authorization;
 
@@ -60,7 +75,6 @@ const verifyToken = async (req, res, next) => {
   try {
     const { payload } = await jwtVerify(token, JWKS);
 
-    // Get user email from JWT
     const email =
       typeof payload.email === "string"
         ? payload.email.trim().toLowerCase()
@@ -72,7 +86,6 @@ const verifyToken = async (req, res, next) => {
       });
     }
 
-    // Find user from MongoDB
     const user = await usersCollection.findOne({
       email: email,
     });
@@ -83,7 +96,6 @@ const verifyToken = async (req, res, next) => {
       });
     }
 
-    // Save logged-in user
     req.user = {
       id: String(user._id),
       email: user.email.trim().toLowerCase(),
@@ -91,7 +103,6 @@ const verifyToken = async (req, res, next) => {
     };
 
     next();
-
   } catch (error) {
     console.error("JWT Verification Error:", error.message);
 
@@ -143,15 +154,16 @@ app.post("/events", verifyToken, async (req, res) => {
       message: "Event created successfully",
       insertedId: result.insertedId,
     });
-
   } catch (error) {
+    console.error("Create Event Error:", error.message);
+
     res.status(500).send({
       message: error.message,
     });
   }
 });
 
-// Get All Events
+// Get All Events (Login Required)
 app.get("/events", verifyToken, async (req, res) => {
   try {
     const events = await eventsCollection
@@ -160,28 +172,31 @@ app.get("/events", verifyToken, async (req, res) => {
       .toArray();
 
     res.send(events);
-
   } catch (error) {
+    console.error("Get Events Error:", error.message);
+
     res.status(500).send({
       message: error.message,
     });
   }
 });
 
-// Get Upcoming Events
+// Get Upcoming Events (Public)
 app.get("/upcoming-events", async (req, res) => {
   try {
-    const today = new Date().toLocaleDateString("en-CA");
+    const today = getTodayDateString();
 
     const events = await eventsCollection
-      .find({ date: { $gte: today } })
+      .find({
+        date: { $gte: today },
+      })
       .sort({ date: 1 })
-      .limit(6)
       .toArray();
 
     res.send(events);
-
   } catch (error) {
+    console.error("Upcoming Events Error:", error.message);
+
     res.status(500).send({
       message: error.message,
     });
@@ -202,13 +217,16 @@ app.get("/my-events/:email", verifyToken, async (req, res) => {
     }
 
     const events = await eventsCollection
-      .find({ email: req.user.email })
+      .find({
+        email: req.user.email,
+      })
       .sort({ date: 1 })
       .toArray();
 
     res.send(events);
-
   } catch (error) {
+    console.error("My Events Error:", error.message);
+
     res.status(500).send({
       message: error.message,
     });
@@ -236,8 +254,9 @@ app.get("/joined-events/:email", verifyToken, async (req, res) => {
       .toArray();
 
     res.send(events);
-
   } catch (error) {
+    console.error("Joined Events Error:", error.message);
+
     res.status(500).send({
       message: error.message,
     });
@@ -265,19 +284,22 @@ app.get("/events/:id", async (req, res) => {
       });
     }
 
-    const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    const eventDateStr = typeof event.date === "string" ? event.date.trim().slice(0, 10) : "";
+    const today = getTodayDateString();
+    const eventDate =
+      typeof event.date === "string"
+        ? event.date.trim().slice(0, 10)
+        : "";
 
-    if (eventDateStr && eventDateStr < todayStr) {
+    if (eventDate && eventDate < today) {
       return res.status(400).send({
         message: "Completed events cannot be joined",
       });
     }
 
     res.send(event);
-
   } catch (error) {
+    console.error("Single Event Error:", error.message);
+
     res.status(500).send({
       message: error.message,
     });
@@ -307,24 +329,26 @@ app.post("/events/:id/join", verifyToken, async (req, res) => {
       });
     }
 
-    const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    const eventDateStr = typeof event.date === "string" ? event.date.trim().slice(0, 10) : "";
+    const today = getTodayDateString();
+    const eventDate =
+      typeof event.date === "string"
+        ? event.date.trim().slice(0, 10)
+        : "";
 
-    if (eventDateStr && eventDateStr < todayStr) {
+    if (eventDate && eventDate < today) {
       return res.status(400).send({
         message: "Completed events cannot be joined",
       });
     }
 
-    if (event.email.toLowerCase() === email) {
+    if (event.email?.toLowerCase() === email) {
       return res.status(400).send({
         message: "You cannot join your own event",
       });
     }
 
     const alreadyJoined = event.joinedUsers?.some(
-      (user) => user.email.toLowerCase() === email
+      (user) => user.email?.toLowerCase() === email
     );
 
     if (alreadyJoined) {
@@ -334,7 +358,10 @@ app.post("/events/:id/join", verifyToken, async (req, res) => {
     }
 
     await eventsCollection.updateOne(
-      { _id: new ObjectId(id) },
+      {
+        _id: new ObjectId(id),
+        "joinedUsers.email": { $ne: email },
+      },
       {
         $push: {
           joinedUsers: {
@@ -350,8 +377,9 @@ app.post("/events/:id/join", verifyToken, async (req, res) => {
       success: true,
       message: "Joined successfully",
     });
-
   } catch (error) {
+    console.error("Join Event Error:", error.message);
+
     res.status(500).send({
       message: error.message,
     });
@@ -362,7 +390,6 @@ app.post("/events/:id/join", verifyToken, async (req, res) => {
 app.delete("/events/:id/join", verifyToken, async (req, res) => {
   try {
     const id = req.params.id;
-    const email = req.user.email;
 
     if (!ObjectId.isValid(id)) {
       return res.status(400).send({
@@ -370,21 +397,32 @@ app.delete("/events/:id/join", verifyToken, async (req, res) => {
       });
     }
 
-    await eventsCollection.updateOne(
-      { _id: new ObjectId(id) },
+    const result = await eventsCollection.updateOne(
+      {
+        _id: new ObjectId(id),
+      },
       {
         $pull: {
-          joinedUsers: { email: email },
+          joinedUsers: {
+            email: req.user.email,
+          },
         },
       }
     );
+
+    if (result.matchedCount === 0) {
+      return res.status(404).send({
+        message: "Event not found",
+      });
+    }
 
     res.send({
       success: true,
       message: "Join cancelled successfully",
     });
-
   } catch (error) {
+    console.error("Cancel Join Error:", error.message);
+
     res.status(500).send({
       message: error.message,
     });
@@ -412,17 +450,19 @@ app.patch("/events/:id", verifyToken, async (req, res) => {
       });
     }
 
-    const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    const eventDateStr = typeof event.date === "string" ? event.date.trim().slice(0, 10) : "";
+    const today = getTodayDateString();
+    const eventDate =
+      typeof event.date === "string"
+        ? event.date.trim().slice(0, 10)
+        : "";
 
-    if (eventDateStr && eventDateStr < todayStr) {
+    if (eventDate && eventDate < today) {
       return res.status(400).send({
-        message: "Completed events cannot be joined",
+        message: "Completed events cannot be updated",
       });
     }
 
-    if (event.email.toLowerCase() !== req.user.email) {
+    if (event.email?.toLowerCase() !== req.user.email) {
       return res.status(403).send({
         message: "You can only update your own events",
       });
@@ -438,19 +478,23 @@ app.patch("/events/:id", verifyToken, async (req, res) => {
     } = req.body;
 
     if (
-      !title ||
-      !type ||
-      !date ||
-      !location ||
-      !thumbnail ||
-      !description
+      typeof title !== "string" ||
+      typeof type !== "string" ||
+      typeof date !== "string" ||
+      typeof location !== "string" ||
+      typeof thumbnail !== "string" ||
+      typeof description !== "string" ||
+      !title.trim() ||
+      !type.trim() ||
+      !date.trim() ||
+      !location.trim() ||
+      !thumbnail.trim() ||
+      !description.trim()
     ) {
       return res.status(400).send({
         message: "All fields are required",
       });
     }
-
-    const today = new Date().toLocaleDateString("en-CA");
 
     if (date < today) {
       return res.status(400).send({
@@ -469,7 +513,9 @@ app.patch("/events/:id", verifyToken, async (req, res) => {
     };
 
     const result = await eventsCollection.updateOne(
-      { _id: new ObjectId(id) },
+      {
+        _id: new ObjectId(id),
+      },
       {
         $set: updatedEvent,
       }
@@ -480,8 +526,9 @@ app.patch("/events/:id", verifyToken, async (req, res) => {
       message: "Event updated successfully",
       result,
     });
-
   } catch (error) {
+    console.error("Update Event Error:", error.message);
+
     res.status(500).send({
       message: error.message,
     });
@@ -509,17 +556,19 @@ app.delete("/events/:id", verifyToken, async (req, res) => {
       });
     }
 
-    const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    const eventDateStr = typeof event.date === "string" ? event.date.trim().slice(0, 10) : "";
+    const today = getTodayDateString();
+    const eventDate =
+      typeof event.date === "string"
+        ? event.date.trim().slice(0, 10)
+        : "";
 
-    if (eventDateStr && eventDateStr < todayStr) {
+    if (eventDate && eventDate < today) {
       return res.status(400).send({
-        message: "Completed events cannot be joined",
+        message: "Completed events cannot be deleted",
       });
     }
 
-    if (event.email.toLowerCase() !== req.user.email) {
+    if (event.email?.toLowerCase() !== req.user.email) {
       return res.status(403).send({
         message: "You can only delete your own events",
       });
@@ -533,15 +582,17 @@ app.delete("/events/:id", verifyToken, async (req, res) => {
       success: true,
       message: "Event deleted successfully",
     });
-
   } catch (error) {
+    console.error("Delete Event Error:", error.message);
+
     res.status(500).send({
       message: error.message,
     });
   }
 });
 
-// Start Server (local only; Vercel handles serverless invocation)
+// Start Local Server
+// Vercel handles the serverless invocation automatically.
 if (!process.env.VERCEL) {
   app.listen(port, () => {
     console.log(`Server running on port ${port}`);
