@@ -265,6 +265,16 @@ app.get("/events/:id", async (req, res) => {
       });
     }
 
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const eventDateStr = typeof event.date === "string" ? event.date.trim().slice(0, 10) : "";
+
+    if (eventDateStr && eventDateStr < todayStr) {
+      return res.status(400).send({
+        message: "Completed events cannot be joined",
+      });
+    }
+
     res.send(event);
 
   } catch (error) {
@@ -294,6 +304,16 @@ app.post("/events/:id/join", verifyToken, async (req, res) => {
     if (!event) {
       return res.status(404).send({
         message: "Event not found",
+      });
+    }
+
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const eventDateStr = typeof event.date === "string" ? event.date.trim().slice(0, 10) : "";
+
+    if (eventDateStr && eventDateStr < todayStr) {
+      return res.status(400).send({
+        message: "Completed events cannot be joined",
       });
     }
 
@@ -392,6 +412,16 @@ app.patch("/events/:id", verifyToken, async (req, res) => {
       });
     }
 
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const eventDateStr = typeof event.date === "string" ? event.date.trim().slice(0, 10) : "";
+
+    if (eventDateStr && eventDateStr < todayStr) {
+      return res.status(400).send({
+        message: "Completed events cannot be joined",
+      });
+    }
+
     if (event.email.toLowerCase() !== req.user.email) {
       return res.status(403).send({
         message: "You can only update your own events",
@@ -479,6 +509,16 @@ app.delete("/events/:id", verifyToken, async (req, res) => {
       });
     }
 
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const eventDateStr = typeof event.date === "string" ? event.date.trim().slice(0, 10) : "";
+
+    if (eventDateStr && eventDateStr < todayStr) {
+      return res.status(400).send({
+        message: "Completed events cannot be joined",
+      });
+    }
+
     if (event.email.toLowerCase() !== req.user.email) {
       return res.status(403).send({
         message: "You can only delete your own events",
@@ -501,9 +541,11 @@ app.delete("/events/:id", verifyToken, async (req, res) => {
   }
 });
 
-// Start Server
-app.listen(port, () => {
-  console.log(`Server running on port ${port}`);
-});
+// Start Server (local only; Vercel handles serverless invocation)
+if (!process.env.VERCEL) {
+  app.listen(port, () => {
+    console.log(`Server running on port ${port}`);
+  });
+}
 
 export default app;
