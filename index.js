@@ -823,6 +823,8 @@ app.use(express.json());
 const client = new MongoClient(process.env.MONGO_URI);
 
 let eventsCollection;
+let sessionsCollection;
+let usersCollection;
 
 async function connectDB() {
   if (!eventsCollection) {
@@ -830,11 +832,61 @@ async function connectDB() {
 
     const db = client.db("Shomilora");
     eventsCollection = db.collection("events");
+    sessionsCollection = db.collection("session");
+    usersCollection = db.collection("user");
 
     console.log("MongoDB Connected Successfully!");
   }
 
   return eventsCollection;
+}
+
+// Verify Better Auth session token from Authorization header
+async function verifyAuth(req, res, next) {
+  try {
+    const authHeader = req.headers.authorization || "";
+    const token = authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+
+    if (!token) {
+      return res.status(401).send({
+        message: "Authentication required. Please login first.",
+      });
+    }
+
+    const session = await sessionsCollection.findOne({ token });
+
+    if (!session || new Date(session.expiresAt) <= new Date()) {
+      return res.status(401).send({
+        message: "Session expired. Please sign in again.",
+      });
+    }
+
+    const userQuery = ObjectId.isValid(session.userId)
+      ? { $or: [{ _id: new ObjectId(session.userId) }, { _id: session.userId }] }
+      : { _id: session.userId };
+
+    const user = await usersCollection.findOne(userQuery);
+
+    if (!user || !user.email) {
+      return res.status(401).send({
+        message: "User account not found.",
+      });
+    }
+
+    req.user = {
+      id: String(user._id),
+      email: user.email.trim().toLowerCase(),
+      name: user.name || "",
+    };
+
+    next();
+  } catch (error) {
+    res.status(500).send({
+      message: "Authentication verification failed.",
+    });
+  }
 }
 
 // Database Middleware
@@ -855,7 +907,7 @@ app.get("/", (req, res) => {
 });
 
 // Create Event
-app.post("/events", async (req, res) => {
+app.post("/events", verifyAuth, async (req, res) => {
   try {
     const event = req.body;
 
@@ -865,8 +917,7 @@ app.post("/events", async (req, res) => {
       !event.date ||
       !event.location ||
       !event.thumbnail ||
-      !event.description ||
-      !event.email
+      !event.description
     ) {
       return res.status(400).send({
         message: "All fields are required",
@@ -874,14 +925,13 @@ app.post("/events", async (req, res) => {
     }
 
     const result = await eventsCollection.insertOne({
-      ...event,
       title: event.title.trim(),
       type: event.type.trim(),
       date: event.date,
       location: event.location.trim(),
       thumbnail: event.thumbnail.trim(),
       description: event.description.trim(),
-      email: event.email.trim().toLowerCase(),
+      email: req.user.email,
       joinedUsers: [],
       createdAt: new Date(),
     });
@@ -934,12 +984,18 @@ app.get("/upcoming-events", async (req, res) => {
 });
 
 // Get My Created Events
-app.get("/my-events/:email", async (req, res) => {
+app.get("/my-events/:email", verifyAuth, async (req, res) => {
   try {
-    const email = req.params.email.toLowerCase();
+    const email = decodeURIComponent(req.params.email).trim().toLowerCase();
+
+    if (email !== req.user.email) {
+      return res.status(403).send({
+        message: "Unauthorized access",
+      });
+    }
 
     const result = await eventsCollection
-      .find({ email: email })
+      .find({ email: req.user.email })
       .sort({ date: 1 })
       .toArray();
 
@@ -952,12 +1008,18 @@ app.get("/my-events/:email", async (req, res) => {
 });
 
 // Get Joined Events
-app.get("/joined-events/:email", async (req, res) => {
+app.get("/joined-events/:email", verifyAuth, async (req, res) => {
   try {
-    const email = req.params.email.toLowerCase();
+    const email = decodeURIComponent(req.params.email).trim().toLowerCase();
+
+    if (email !== req.user.email) {
+      return res.status(403).send({
+        message: "Unauthorized access",
+      });
+    }
 
     const result = await eventsCollection
-      .find({ "joinedUsers.email": email })
+      .find({ "joinedUsers.email": req.user.email })
       .sort({ date: 1 })
       .toArray();
 
@@ -999,20 +1061,15 @@ app.get("/events/:id", async (req, res) => {
 });
 
 // Join Event
-app.post("/events/:id/join", async (req, res) => {
+app.post("/events/:id/join", verifyAuth, async (req, res) => {
   try {
     const id = req.params.id;
-    const { email, name } = req.body;
+    const email = req.user.email;
+    const name = req.user.name || req.body?.name || "";
 
     if (!ObjectId.isValid(id)) {
       return res.status(400).send({
         message: "Invalid Event ID",
-      });
-    }
-
-    if (!email) {
-      return res.status(401).send({
-        message: "Please login first",
       });
     }
 
@@ -1067,10 +1124,10 @@ app.post("/events/:id/join", async (req, res) => {
 });
 
 // Cancel Join
-app.delete("/events/:id/join", async (req, res) => {
+app.delete("/events/:id/join", verifyAuth, async (req, res) => {
   try {
     const id = req.params.id;
-    const { email } = req.body;
+    const email = req.user.email;
 
     if (!ObjectId.isValid(id)) {
       return res.status(400).send({
@@ -1078,17 +1135,11 @@ app.delete("/events/:id/join", async (req, res) => {
       });
     }
 
-    if (!email) {
-      return res.status(401).send({
-        message: "Please login first",
-      });
-    }
-
     const result = await eventsCollection.updateOne(
       { _id: new ObjectId(id) },
       {
         $pull: {
-          joinedUsers: { email: email.toLowerCase() },
+          joinedUsers: { email },
         },
       }
     );
@@ -1106,16 +1157,12 @@ app.delete("/events/:id/join", async (req, res) => {
 });
 
 // Update Event
-app.patch("/events/:id", async (req, res) => {
+app.patch("/events/:id", verifyAuth, async (req, res) => {
   try {
     const id = req.params.id;
     const { title, type, date, location, thumbnail, description } =
       req.body || {};
-    const email = (
-      req.body?.email ||
-      req.headers["x-user-email"] ||
-      ""
-    ).trim();
+    const email = req.user.email;
 
     if (!ObjectId.isValid(id)) {
       return res.status(400).send({
@@ -1184,14 +1231,10 @@ app.patch("/events/:id", async (req, res) => {
 });
 
 // Delete Event
-app.delete("/events/:id", async (req, res) => {
+app.delete("/events/:id", verifyAuth, async (req, res) => {
   try {
     const id = req.params.id;
-    const email = (
-      req.body?.email ||
-      req.headers["x-user-email"] ||
-      ""
-    ).trim();
+    const email = req.user.email;
 
     if (!ObjectId.isValid(id)) {
       return res.status(400).send({
